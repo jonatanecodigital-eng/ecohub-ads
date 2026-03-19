@@ -1,7 +1,6 @@
 import requests
 import json
 import os
-import shutil
 import subprocess
 from datetime import datetime
 
@@ -21,7 +20,7 @@ def buscar_campanhas_e_ads():
     url = f"https://graph.facebook.com/v19.0/act_{ACCOUNT_ID}/ads"
     params = {
         "access_token": TOKEN,
-        "fields": "id,name,status,campaign{id,name,status,objective},creative{id,image_url,thumbnail_url}",
+        "fields": "id,name,status,campaign{id,name,status,objective},creative{id,image_url,thumbnail_url,effective_object_story_id,object_story_id}",
         "limit": 50
     }
     r = requests.get(url, params=params)
@@ -34,14 +33,21 @@ def buscar_campanhas_e_ads():
             creative = a.get("creative", {})
             creative_id = creative.get("id", "")
             image = creative.get("image_url") or creative.get("thumbnail_url") or ""
+            story_id = creative.get("effective_object_story_id") or creative.get("object_story_id") or ""
 
-            if creative_id and not image:
+            if creative_id and (not image or not story_id):
                 r2 = requests.get(
                     f"https://graph.facebook.com/v19.0/{creative_id}",
-                    params={"access_token": TOKEN, "fields": "image_url,thumbnail_url"}
+                    params={"access_token": TOKEN, "fields": "image_url,thumbnail_url,effective_object_story_id,object_story_id"}
                 )
                 c = r2.json()
-                image = c.get("image_url") or c.get("thumbnail_url") or ""
+                image = image or c.get("image_url") or c.get("thumbnail_url") or ""
+                story_id = story_id or c.get("effective_object_story_id") or c.get("object_story_id") or ""
+
+            link = ""
+            if story_id and "_" in story_id:
+                parts = story_id.split("_")
+                link = f"https://www.facebook.com/{parts[0]}/posts/{parts[1]}"
 
             ativos.append({
                 "id": a["id"],
@@ -49,7 +55,8 @@ def buscar_campanhas_e_ads():
                 "campaign_id": camp.get("id", ""),
                 "campaign_name": camp.get("name", ""),
                 "campaign_objective": camp.get("objective", ""),
-                "image_url": image
+                "image_url": image,
+                "link": link
             })
 
     log(f"{len(ativos)} anuncios ativos encontrados")
@@ -88,7 +95,6 @@ def gerar_html(ads):
     agora = datetime.now().strftime("%d/%m/%Y às %H:%M")
     total_camps = len(campanhas)
     total_ads = len(ads)
-
     camps_json = json.dumps(list(campanhas.values()), ensure_ascii=False)
 
     html = f"""<!DOCTYPE html>
@@ -153,15 +159,23 @@ def gerar_html(ads):
     letter-spacing: 0.12em; text-transform: uppercase; color: var(--text-muted); margin-bottom: 14px; }}
   .ads-grid {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 12px; }}
   .ad-card {{ background: var(--card-bg); border: 1px solid var(--border); border-radius: 12px;
-    overflow: hidden; transition: transform 0.2s, border-color 0.2s, box-shadow 0.2s; }}
+    overflow: hidden; transition: transform 0.2s, border-color 0.2s, box-shadow 0.2s;
+    display: flex; flex-direction: column; }}
   .ad-card:hover {{ transform: translateY(-2px); border-color: #3a3a50; box-shadow: 0 8px 24px rgba(0,0,0,0.4); }}
   .ad-thumb {{ position: relative; width: 100%; aspect-ratio: 1/1; background: var(--surface2); overflow: hidden; }}
   .ad-thumb img {{ width: 100%; height: 100%; object-fit: cover; display: block; transition: transform 0.3s; }}
   .ad-card:hover .ad-thumb img {{ transform: scale(1.04); }}
   .ad-thumb-placeholder {{ width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; color: var(--text-muted); font-size: 28px; }}
-  .ad-info {{ padding: 10px 12px 12px; }}
+  .ad-info {{ padding: 10px 12px 8px; flex: 1; }}
   .ad-name {{ font-size: 11px; font-weight: 500; color: var(--text); line-height: 1.4; margin-bottom: 6px;
     display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }}
+  .btn-ver {{ display: flex; align-items: center; justify-content: center; gap: 6px;
+    margin: 0 12px 12px; padding: 7px 10px;
+    background: rgba(108,99,255,0.1); border: 1px solid rgba(108,99,255,0.3);
+    border-radius: 8px; color: #a78bfa; font-size: 10px; font-weight: 700;
+    text-decoration: none; transition: all 0.2s ease; letter-spacing: 0.3px; }}
+  .btn-ver:hover {{ background: rgba(108,99,255,0.25); }}
+  .btn-ver svg {{ width: 12px; height: 12px; fill: #a78bfa; flex-shrink: 0; }}
   .footer {{ text-align: center; padding: 32px; color: var(--text-muted); font-size: 12px;
     border-top: 1px solid var(--border); margin-top: 48px; }}
   @media (max-width: 600px) {{
@@ -206,6 +220,7 @@ CAMPS.forEach((camp, idx) => {{
           <div class="ad-info">
             <div class="ad-name">${{ad.name}}</div>
           </div>
+          ${{ad.link ? `<a class="btn-ver" href="${{ad.link}}" target="_blank"><svg viewBox="0 0 24 24"><path d="M19 19H5V5h7V3H5a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7h-2v7zM14 3v2h3.59l-9.83 9.83 1.41 1.41L19 6.41V10h2V3h-7z"/></svg>Ver no Facebook</a>` : ''}}
         </div>`).join('');
 
   const el = document.createElement('div');
@@ -247,7 +262,7 @@ def publicar_github():
     log("Publicando no GitHub...")
     cmds = [
         ["git", "-C", REPO_DIR, "add", "."],
-        ["git", "-C", REPO_DIR, "commit", "-m", f"Atualização automática {datetime.now().strftime('%d/%m/%Y %H:%M')}"],
+        ["git", "-C", REPO_DIR, "commit", "-m", f"Atualizacao {datetime.now().strftime('%d/%m/%Y %H:%M')}"],
         ["git", "-C", REPO_DIR, "push"]
     ]
     for cmd in cmds:
@@ -260,16 +275,13 @@ def main():
     log("=" * 45)
     log("ECOHUB — ATUALIZACAO AUTOMATICA")
     log("=" * 45)
-
     ads = buscar_campanhas_e_ads()
     if not ads:
         log("Nenhum anuncio ativo encontrado.")
         return
-
     baixar_imagens(ads)
     gerar_html(ads)
     publicar_github()
-
     log("HUB atualizado com sucesso!")
     log("Acesse: https://jonatanecodigital-eng.github.io/ecohub-ads")
 
